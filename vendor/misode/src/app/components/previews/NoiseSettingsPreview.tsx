@@ -18,7 +18,7 @@ import { InteractiveCanvas2D } from './InteractiveCanvas2D.jsx'
 export const NoiseSettingsPreview = ({ docAndNode, shown }: PreviewProps) => {
 	const { locale } = useLocale()
 	const { version } = useVersion()
-	const { project } = useProject()
+	const { project, projectFileRevision } = useProject()
 	const [seed, setSeed] = useState(randomSeed())
 	const [biome, setBiome] = useState('minecraft:plains')
 	const [layer, setLayer] = useState('terrain')
@@ -37,7 +37,7 @@ export const NoiseSettingsPreview = ({ docAndNode, shown }: PreviewProps) => {
 		const chunkGenerator = deepslate.initChunkGenerator(seed, data, biome)
 		const finalDensity = checkVersion(version, '1.18.2') ? deepslate.initDensitySampler(seed, data?.noise_router?.final_density) : undefined
 		return { chunkGenerator, finalDensity }
-	}, [deepslate, version, text, seed, project, biome])
+	}, [deepslate, version, text, seed, project, biome, projectFileRevision])
 	const { chunkGenerator, finalDensity } = value ?? {}
 
 	const imageData = useRef<ImageData>()

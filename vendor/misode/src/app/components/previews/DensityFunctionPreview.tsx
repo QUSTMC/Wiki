@@ -21,7 +21,7 @@ const MODES = ['side', 'top', '3d'] as const
 
 export const DensityFunctionPreview = ({ docAndNode, shown }: PreviewProps) => {
 	const { locale } = useLocale()
-	const { project } = useProject()
+	const { project, projectFileRevision } = useProject()
 	const { version } = useVersion()
 	const [mode, setMode] = useLocalStorage('misode_density_function_mode', 'side')
 	const voxelMode = mode === '3d'
@@ -41,7 +41,7 @@ export const DensityFunctionPreview = ({ docAndNode, shown }: PreviewProps) => {
 		const projectData = await getWorldgenProjectData(project)
 		deepslate.loadProjectData(projectData)
 		return deepslate.initDensitySampler(seed, safeJsonParse(text) ?? {})
-	}, [deepslate, project, seed, text])
+	}, [deepslate, project, seed, text, projectFileRevision])
 
 	// === 2D ===
 	const imageData = useRef<ImageData>()
