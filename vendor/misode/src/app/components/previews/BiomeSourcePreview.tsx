@@ -16,7 +16,7 @@ const DETAIL_SCALE = 2
 export const BiomeSourcePreview = ({ docAndNode, shown }: PreviewProps) => {
 	const { locale } = useLocale()
 	const { version } = useVersion()
-	const { project } = useProject()
+	const { project, projectFileRevision } = useProject()
 	const { biomeColors } = useStore()
 	const [seed, setSeed] = useState(randomSeed())
 	const [yOffset, setYOffset] = useState(64)
@@ -36,7 +36,7 @@ export const BiomeSourcePreview = ({ docAndNode, shown }: PreviewProps) => {
 		const projectData = await getWorldgenProjectData(project)
 		deepslate.loadProjectData(projectData)
 		return deepslate.initBiomeSampler(seed, data?.generator?.settings, data?.generator?.biome_source)
-	}, [deepslate, text, seed, project])
+	}, [deepslate, text, seed, project, projectFileRevision])
 
 	const ctx = useRef<CanvasRenderingContext2D>()
 	const imageData = useRef<ImageData>()

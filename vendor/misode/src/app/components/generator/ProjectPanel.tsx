@@ -1,14 +1,17 @@
 import { Identifier } from 'deepslate'
 import { route } from 'preact-router'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useCallback, useMemo, useRef } from 'preact/hooks'
 import config from '../../Config.js'
 import { DRAFT_PROJECT, getProjectRoot, useLocale, useProject, useVersion } from '../../contexts/index.js'
 import { useModal } from '../../contexts/Modal.jsx'
 import { useSpyglass } from '../../contexts/Spyglass.jsx'
+import { useAsync } from '../../hooks/useAsync.js'
 import { useFocus } from '../../hooks/useFocus.js'
 import { cleanUrl, writeZip } from '../../Utils.js'
+import { readdirRecursive } from '../../services/FileSystem.js'
 import { Btn } from '../Btn.js'
 import { BtnMenu } from '../BtnMenu.js'
+import { ErrorPanel } from '../ErrorPanel.jsx'
 import { Octicon } from '../Octicon.jsx'
 import type { TreeViewGroupRenderer, TreeViewLeafRenderer } from '../TreeView.js'
 import { TreeView } from '../TreeView.js'
@@ -20,30 +23,14 @@ export function ProjectPanel() {
 	const { version } = useVersion()
 	const { locale } = useLocale()
 	const { showModal } = useModal()
-	const { projects, project, projectUri, setProjectUri, changeProject } = useProject()
+	const { projects, project, projectUri, projectFileRevision, setProjectUri, changeProject, notifyProjectFilesChanged } = useProject()
 	const { client, service } = useSpyglass()
 
 	const projectRoot = project ? getProjectRoot(project) : undefined
-
-	const [entries, setEntries] = useState<string[]>()
-	useEffect(() => {
-		setEntries(undefined)
-		if (!projectRoot) {
-			return
-		}
-		client.fs.readdir(projectRoot).then(entries => {
-			setEntries(entries.flatMap(e => {
-				return e.isFile() ? [e.name.slice(projectRoot.length)] : []
-			}))
-		})
-	}, [projectRoot])
-	useEffect(() => {
-		if (!service || !projectRoot) {
-			return
-		}
-		service.watchTree(projectRoot, setEntries)
-		return () => service.unwatchTree(projectRoot, setEntries)
-	}, [service, projectRoot])
+	const { value: listing, error: listingError } = useAsync(async () => {
+		return { root: projectRoot, entries: projectRoot ? await readdirRecursive(client.fs, projectRoot) : [] }
+	}, [client, projectRoot, projectFileRevision])
+	const entries = listing && listing.root === projectRoot ? listing.entries : undefined
 
 	const download = useRef<HTMLAnchorElement>(null)
 
@@ -67,13 +54,13 @@ export function ProjectPanel() {
 		download.current.click()
 	}
 
-	const onDeleteProject = useCallback(() => {
+	const onDeleteProject = () => {
 		showModal(() => <ProjectDeletion />)
-	}, [])
+	}
 
-	const onCreateProject = useCallback(() => {
+	const onCreateProject = () => {
 		showModal(() => <ProjectCreation />)
-	}, [])
+	}
 
 	const actions = useMemo(() => [
 		{
@@ -93,6 +80,7 @@ export function ProjectPanel() {
 						const { namespace, path } = Identifier.parse(newId)
 						const newUri = prefix + `${res.pack}/${namespace}/${res.path}/${path}${res.ext}`
 						service?.renameFile(uri, newUri).then(() => {
+							notifyProjectFilesChanged()
 							setProjectUri(newUri)
 						})
 					}
@@ -105,11 +93,12 @@ export function ProjectPanel() {
 			label: locale('project.delete_file'),
 			onAction: (uri: string) => {
 				client.fs.unlink(uri).then(() => {
+					notifyProjectFilesChanged()
 					setProjectUri(undefined)
 				})
 			},
 		},
-	], [client, service, projectRoot, showModal])
+	], [client, locale, service, setProjectUri, showModal, notifyProjectFilesChanged])
 
 	const FolderEntry: TreeViewGroupRenderer = useCallback(({ name, open, onClick }) => {
 		return <div class="entry" onClick={onClick} >
@@ -161,17 +150,19 @@ export function ProjectPanel() {
 			</BtnMenu>
 		</div>
 		<div class="project-files">
-			{entries === undefined
-				? <div class="p-2 flex flex-col gap-2">
-					<div class="skeleton-2 rounded h-4 w-24"></div>
-					<div class="skeleton-2 rounded h-4 w-32 ml-4"></div>
-					<div class="skeleton-2 rounded h-4 w-24 ml-8"></div>
-					<div class="skeleton-2 rounded h-4 w-36 ml-8"></div>
-					<div class="skeleton-2 rounded h-4 w-28"></div>
-				</div>
-				: entries.length === 0
-					? <span>{locale('project.no_files')}</span>
-					: <TreeView entries={entries} split={path => path.split('/')} group={FolderEntry} leaf={FileEntry} />}
+			{listingError
+				? <ErrorPanel error={listingError} />
+				: entries === undefined
+					? <div class="p-2 flex flex-col gap-2">
+						<div class="skeleton-2 rounded h-4 w-24"></div>
+						<div class="skeleton-2 rounded h-4 w-32 ml-4"></div>
+						<div class="skeleton-2 rounded h-4 w-24 ml-8"></div>
+						<div class="skeleton-2 rounded h-4 w-36 ml-8"></div>
+						<div class="skeleton-2 rounded h-4 w-28"></div>
+					</div>
+					: entries.length === 0
+						? <span>{locale('project.no_files')}</span>
+						: <TreeView entries={entries} split={path => path.split('/')} group={FolderEntry} leaf={FileEntry} />}
 		</div>
 		<a ref={download} style="display: none;"></a>
 	</div>
