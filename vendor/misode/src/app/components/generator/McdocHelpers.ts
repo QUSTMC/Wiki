@@ -2,10 +2,9 @@ import * as core from '@spyglassmc/core'
 import type { JsonNode, JsonPairNode } from '@spyglassmc/json'
 import { JsonArrayNode, JsonObjectNode, JsonStringNode } from '@spyglassmc/json'
 import { JsonStringOptions } from '@spyglassmc/json/lib/parser/string.js'
-import type { Attributes, AttributeValue, ListType, McdocType, NumericType, PrimitiveArrayType, TupleType, UnionType } from '@spyglassmc/mcdoc'
+import type { Attributes, AttributeValue, ListType, LongType, McdocType, NumericType, PrimitiveArrayType, TupleType, UnionType } from '@spyglassmc/mcdoc'
 import { NumericRange, RangeKind } from '@spyglassmc/mcdoc'
-import type { McdocCheckerContext, SimplifiedMcdocType, SimplifiedMcdocTypeNoUnion, SimplifyValueNode } from '@spyglassmc/mcdoc/lib/runtime/checker/index.js'
-import { simplify } from '@spyglassmc/mcdoc/lib/runtime/checker/index.js'
+import { McdocCheckerContext, simplify, type SimplifiedMcdocType, type SimplifiedMcdocTypeNoUnion, type SimplifiedStructType, type SimplifiedStructTypePairField, type SimplifyValueNode } from '@spyglassmc/mcdoc/lib/runtime/checker/index.js'
 import config from '../../Config.js'
 import type { VersionId } from '../../services/Versions.js'
 import { checkVersion } from '../../services/Versions.js'
@@ -44,7 +43,17 @@ export function getRootDefault(id: string, ctx: core.CheckerContext) {
 	return getDefault(type, core.Range.create(0), ctx)
 }
 
-export function getDefault(type: SimplifiedMcdocType, range: core.Range, ctx: core.CheckerContext): JsonNode {
+export interface SimplifyNodeContext {
+	key?: JsonStringNode
+	parent?: JsonObjectNode
+	node?: JsonNode
+}
+
+export function getDefault(type: SimplifiedMcdocType, range: core.Range, ctx: core.CheckerContext, simplifyContext: SimplifyNodeContext = {}): JsonNode {
+	const suggestValue = type.attributes?.find(a => a.name === 'suggest')?.value
+	if (suggestValue && suggestValue.kind != 'tree') {
+		return getDefault(simplifyType(suggestValue, ctx, simplifyContext), range, ctx, simplifyContext)
+	}
 	if (type.kind === 'string') {
 		return JsonStringNode.mock(range)
 	}
@@ -52,18 +61,35 @@ export function getDefault(type: SimplifiedMcdocType, range: core.Range, ctx: co
 		return { type: 'json:boolean', range, value: false }
 	}
 	if (isNumericType(type)) {
-		let num: number | bigint = 0
-		if (type.valueRange) {
-			// Best effort. First try 0 or 1, else set to the lowest bound
-			if (NumericRange.isInRange(type.valueRange, 0)) {
-				num = 0
-			} else if (NumericRange.isInRange(type.valueRange, 1)) {
-				num = 1
-			} else if (type.valueRange.min && type.valueRange.min > 0) {
-				num = type.valueRange.min
-				if (RangeKind.isLeftExclusive(type.valueRange.kind)) {
-					// Assume that left exclusive ranges are longer than 1
-					num += 1
+		let num: number | bigint
+		if (type.kind === 'long') {
+			num = BigInt(0)
+			if (type.valueRange) {
+				if (NumericRange.isInRange(type.valueRange, BigInt(0))) {
+					num = BigInt(0)
+				} else if (NumericRange.isInRange(type.valueRange, BigInt(1))) {
+					num = BigInt(1)
+				} else if (type.valueRange.min && type.valueRange.min > BigInt(0)) {
+					num = type.valueRange.min
+					if (RangeKind.isLeftExclusive(type.valueRange.kind)) {
+						num += BigInt(1)
+					}
+				}
+			}
+		} else {
+			num = 0
+			if (type.valueRange) {
+				// Best effort. First try 0 or 1, else set to the lowest bound
+				if (NumericRange.isInRange(type.valueRange, 0)) {
+					num = 0
+				} else if (NumericRange.isInRange(type.valueRange, 1)) {
+					num = 1
+				} else if (type.valueRange.min && type.valueRange.min > 0) {
+					num = type.valueRange.min
+					if (RangeKind.isLeftExclusive(type.valueRange.kind)) {
+						// Assume that left exclusive ranges are longer than 1
+						num += 1
+					}
 				}
 			}
 		}
@@ -72,7 +98,7 @@ export function getDefault(type: SimplifiedMcdocType, range: core.Range, ctx: co
 			const release = ctx.project['loadedVersion']
 			const version = config.versions.find(v => v.ref === release || v.id === release)
 			if (version) {
-				num = version.pack_format
+				num = type.kind === 'long' ? BigInt(version.pack_format) : version.pack_format
 			}
 		}
 		if (type.attributes?.some(a => a.name === 'random')) {
@@ -83,7 +109,7 @@ export function getDefault(type: SimplifiedMcdocType, range: core.Range, ctx: co
 				num = randomInt()
 			}
 		}
-		const value: core.LongNode | core.FloatNode = typeof num !== 'number' || Number.isInteger(num)
+		const value: core.LongNode | core.FloatNode = typeof num === 'bigint' || Number.isInteger(num)
 			? { type: 'long', range, value: typeof num === 'number' ? BigInt(num) : num }
 			: { type: 'float', range, value: num }
 		return { type: 'json:number', range, value, children: [value] }
@@ -100,7 +126,7 @@ export function getDefault(type: SimplifiedMcdocType, range: core.Range, ctx: co
 						value: typeof field.key === 'string' ? field.key : field.key.value.value.toString(),
 						valueMap: [{ inner: core.Range.create(0), outer: core.Range.create(range.start) }],
 					}
-					const value = getDefault(simplifyType(field.type, ctx), range, ctx)
+					const value = getDefault(simplifyType(field.type, ctx, { key, parent: object }), range, ctx, { key, parent: object })
 					if (key.value === 'rolls' && value.type === 'json:number' && value.value.type === 'long' && value.value.value === BigInt(0)) {
 						value.value.value = BigInt(1)
 					}
@@ -265,7 +291,7 @@ export function getChange(type: SimplifiedMcdocTypeNoUnion, oldType: SimplifiedM
 	return node
 }
 
-export function isNumericType(type: McdocType): type is NumericType {
+export function isNumericType(type: McdocType): type is NumericType | LongType {
 	return type.kind === 'byte' || type.kind === 'short' || type.kind === 'int' || type.kind === 'long' || type.kind === 'float' || type.kind === 'double'
 }
 
@@ -415,11 +441,7 @@ export function isDefaultCollapsedType(type: McdocType) {
 	return false
 }
 
-interface SimplifyNodeContext {
-	key?: JsonStringNode
-	parent?: JsonObjectNode
-}
-export function simplifyType(type: McdocType, ctx: core.CheckerContext, { key, parent }: SimplifyNodeContext = {}): SimplifiedMcdocType {
+export function simplifyType(type: McdocType, ctx: core.CheckerContext, { key, parent, node }: SimplifyNodeContext = {}): SimplifiedMcdocType {
 	const simplifyNode: SimplifyValueNode<JsonNode | undefined> = {
 		entryNode: {
 			parent: parent ? {
@@ -438,15 +460,13 @@ export function simplifyType(type: McdocType, ctx: core.CheckerContext, { key, p
 			} : undefined,
 		},
 		node: {
-			originalNode: undefined,
-			inferredType: { kind: 'any' },
+			originalNode: node,
+			inferredType: node ? inferType(node) : { kind: 'any' },
 		},
 	}
-	const context: McdocCheckerContext<JsonNode | undefined> = { 
-		...ctx,
+	const context = McdocCheckerContext.create<JsonNode | undefined>(ctx, {
 		allowMissingKeys: false,
 		requireCanonical: false,
-		isEquivalent: () => false,
 		getChildren: (node) => {
 			if (JsonObjectNode.is(node)) {
 				return node.children.filter(kvp => kvp.key).map(kvp => ({
@@ -462,7 +482,7 @@ export function simplifyType(type: McdocType, ctx: core.CheckerContext, { key, p
 		attachTypeInfo: () => {},
 		nodeAttacher:  () => {},
 		stringAttacher:  () => {},
-	}
+	})
 	const result = simplify(type, { node: simplifyNode, ctx: context })
 	return result.typeDef
 }
@@ -472,9 +492,15 @@ function inferType(node: JsonNode): Exclude<McdocType, UnionType> {
 		case 'json:boolean':
 			return { kind: 'literal', value: { kind: 'boolean', value: node.value! } }
 		case 'json:number':
+			if (node.value.type === 'long') {
+				return {
+					kind: 'literal',
+					value: { kind: 'long', value: node.value.value },
+				}
+			}
 			return {
 				kind: 'literal',
-				value: { kind: node.value.type, value: Number(node.value.value) },
+				value: { kind: node.value.type, value: node.value.value },
 			}
 		case 'json:null':
 			return { kind: 'any' } // null is always invalid?
@@ -505,4 +531,276 @@ export function quickEqualTypes(a: SimplifiedMcdocTypeNoUnion, b: SimplifiedMcdo
 	}
 	// Types are of the same kind	
 	return true
+}
+
+export function cloneJsonNode<N extends JsonNode | JsonPairNode | core.ItemNode<JsonNode>>(node: N): N {
+	if (core.PairNode.is<JsonStringNode, JsonNode>(node)) {
+		const key = node.key ? cloneJsonNode(node.key) : undefined
+		const value = node.value ? cloneJsonNode(node.value) : undefined
+		const children = (key && value ? [key, value] : key ? [key] : value ? [value] : []) as [JsonNode]
+		const clone: JsonPairNode = { ...node, key, value, children }
+		if (key) key.parent = clone
+		if (value) value.parent = clone
+		return clone as N
+	}
+	if (core.ItemNode.is<JsonNode>(node) && node.value) {
+		const value = cloneJsonNode(node.value)
+		const clone: core.ItemNode<JsonNode> = { ...node, value, children: [value] }
+		value.parent = clone
+		return clone as N
+	}
+	if (JsonObjectNode.is(node)) {
+		const clone: JsonObjectNode = { ...node, children: [] }
+		clone.children.push(...node.children.map(child => {
+			const childClone = cloneJsonNode(child)
+			childClone.parent = clone
+			return childClone
+		}))
+		return clone as N
+	}
+	if (JsonArrayNode.is(node)) {
+		const clone: JsonArrayNode = { ...node, children: [] }
+		clone.children.push(...node.children.map(child => {
+			const childClone = cloneJsonNode(child)
+			childClone.parent = clone
+			return childClone
+		}))
+		return clone as N
+	}
+	return { ...node }
+}
+
+function matchesNodeType(type: SimplifiedMcdocTypeNoUnion, node: JsonNode): boolean {
+	switch (type.kind) {
+		case 'struct':
+			return JsonObjectNode.is(node)
+		case 'list':
+		case 'byte_array':
+		case 'int_array':
+		case 'long_array':
+		case 'tuple':
+			return JsonArrayNode.is(node)
+		case 'string':
+			return node.type === 'json:string'
+		case 'boolean':
+			return node.type === 'json:boolean'
+		case 'long':
+		case 'byte':
+		case 'short':
+		case 'int':
+		case 'float':
+		case 'double':
+			return node.type === 'json:number'
+		case 'literal': {
+			const expected = type.value
+			if (expected.kind === 'string') {
+				return node.type === 'json:string' && node.value === expected.value
+			}
+			if (expected.kind === 'boolean') {
+				return node.type === 'json:boolean' && node.value === expected.value
+			}
+			if (node.type !== 'json:number') {
+				return false
+			}
+			return String(node.value.value) === String(expected.value)
+		}
+		case 'enum': {
+			const enumKind = type.enumKind ?? 'string'
+			if (enumKind === 'string') {
+				return node.type === 'json:string' && type.values.some(v => String(v.value) === node.value)
+			}
+			if (node.type !== 'json:number') {
+				return false
+			}
+			return type.values.some(v => String(v.value) === String(node.value.value))
+		}
+		default:
+			return true
+	}
+}
+
+function resolveTypeForNode(type: SimplifiedMcdocType, node: JsonNode | undefined): SimplifiedMcdocType {
+	if (type.kind !== 'union' || !node) {
+		return type
+	}
+	return type.members.find(member => matchesNodeType(member, node)) ?? type
+}
+
+function getLiteralFieldKey(field: SimplifiedStructTypePairField): string | undefined {
+	if (typeof field.key === 'string') {
+		return field.key
+	}
+	if (field.key?.kind === 'literal') {
+		const value = field.key.value
+		if (value.kind === 'string') {
+			return value.value
+		}
+		if (typeof value.value !== 'object') {
+			return String(value.value)
+		}
+	}
+	return undefined
+}
+
+function getStructFields(type: SimplifiedStructType): Map<string, SimplifiedStructTypePairField> {
+	const fields = new Map<string, SimplifiedStructTypePairField>()
+	for (const field of type.fields) {
+		if (field.kind !== 'pair') {
+			continue
+		}
+		const key = getLiteralFieldKey(field)
+		if (key !== undefined) {
+			fields.set(key, field)
+		}
+	}
+	return fields
+}
+
+export function reconcileEdit(
+	type: McdocType,
+	ctx: core.CheckerContext,
+	oldNode: JsonNode,
+	newNode: JsonNode,
+) {
+	const oldType = simplifyType(type, ctx, { node: oldNode })
+	const newType = simplifyType(type, ctx, { node: newNode })
+	reconcileTypes(oldType, newType, newNode, oldNode, ctx, { node: oldNode }, { node: newNode })
+}
+
+function reconcileTypes(
+	oldType: SimplifiedMcdocType,
+	newType: SimplifiedMcdocType,
+	node: JsonNode,
+	oldNode: JsonNode | undefined,
+	ctx: core.CheckerContext,
+	oldOptions: SimplifyNodeContext,
+	newOptions: SimplifyNodeContext,
+) {
+	const oldResolved = resolveTypeForNode(oldType, oldNode ?? node)
+	const newResolved = resolveTypeForNode(newType, node)
+	if (JsonObjectNode.is(node)) {
+		if (oldResolved.kind === 'struct' && newResolved.kind === 'struct') {
+			reconcileStruct(oldResolved, newResolved, node, oldNode, ctx)
+		}
+		return
+	}
+	if (!JsonArrayNode.is(node)) {
+		return
+	}
+	if (isListOrArray(oldResolved) && isListOrArray(newResolved)) {
+		const oldItemType = getItemType(oldResolved)
+		const newItemType = getItemType(newResolved)
+		const oldArray = JsonArrayNode.is(oldNode) ? oldNode : undefined
+		for (let i = 0; i < node.children.length; i += 1) {
+			const item = node.children[i]
+			if (!item.value) {
+				continue
+			}
+			const oldItem = oldArray?.children[i]?.value
+			const oldItemTypeResolved = simplifyType(oldItemType, ctx, { ...oldOptions, node: oldItem })
+			const newItemTypeResolved = simplifyType(newItemType, ctx, { ...newOptions, node: item.value })
+			reconcileTypes(oldItemTypeResolved, newItemTypeResolved, item.value, oldItem, ctx, { ...oldOptions, node: oldItem }, { ...newOptions, node: item.value })
+		}
+	} else if (oldResolved.kind === 'tuple' && newResolved.kind === 'tuple') {
+		const oldArray = JsonArrayNode.is(oldNode) ? oldNode : undefined
+		const count = Math.min(node.children.length, oldResolved.items.length, newResolved.items.length)
+		for (let i = 0; i < count; i += 1) {
+			const item = node.children[i]
+			const oldItem = oldArray?.children[i]?.value
+			if (!item.value) {
+				continue
+			}
+			const oldItemType = simplifyType(oldResolved.items[i], ctx, { ...oldOptions, node: oldItem })
+			const newItemType = simplifyType(newResolved.items[i], ctx, { ...newOptions, node: item.value })
+			reconcileTypes(oldItemType, newItemType, item.value, oldItem, ctx, { ...oldOptions, node: oldItem }, { ...newOptions, node: item.value })
+		}
+	}
+}
+
+function reconcileStruct(
+	oldType: SimplifiedStructType,
+	newType: SimplifiedStructType,
+	node: JsonObjectNode,
+	oldNode: JsonNode | undefined,
+	ctx: core.CheckerContext,
+) {
+	const oldObject = JsonObjectNode.is(oldNode) ? oldNode : undefined
+	const oldFields = getStructFields(oldType)
+	const newFields = getStructFields(newType)
+
+	for (const pair of [...node.children]) {
+		const key = pair.key?.value
+		if (key === undefined) {
+			continue
+		}
+		const oldField = oldFields.get(key)
+		const newField = newFields.get(key)
+		if (oldField && !newField) {
+			const index = node.children.indexOf(pair)
+			if (index >= 0) {
+				// Remove field that is no longer present
+				node.children.splice(index, 1)
+			}
+			continue
+		}
+		if (!oldField || !newField || !pair.value) {
+			continue
+		}
+		const oldPair = oldObject?.children.find(child => child.key?.value === key)
+		const oldChild = oldPair?.value
+		const oldFieldType = simplifyType(oldField.type, ctx, {
+			key: oldPair?.key,
+			parent: oldObject,
+			node: oldChild,
+		})
+		const newFieldType = simplifyType(newField.type, ctx, {
+			key: pair.key,
+			parent: node,
+			node: pair.value,
+		})
+		const oldOptions = { key: oldPair?.key, parent: oldObject, node: oldChild }
+		const newOptions = { key: pair.key, parent: node, node: pair.value }
+		reconcileTypes(oldFieldType, newFieldType, pair.value, oldChild, ctx, oldOptions, newOptions)
+	}
+
+	const fieldOrder = Array.from(newFields.keys())
+	for (const [key, field] of newFields) {
+		if (oldFields.has(key) || field.optional) {
+			continue
+		}
+		if (node.children.some(pair => pair.key?.value === key)) {
+			continue
+		}
+		const range = core.Range.create(node.range.end)
+		const keyNode: JsonStringNode = {
+			type: 'json:string',
+			range,
+			options: JsonStringOptions,
+			value: key,
+			valueMap: [{ inner: core.Range.create(key.length), outer: core.Range.create(range.start) }],
+		}
+		const fieldContext = { key: keyNode, parent: node }
+		const value = getDefault(simplifyType(field.type, ctx, fieldContext), range, ctx, fieldContext)
+		const pair: JsonPairNode = {
+			type: 'pair',
+			range,
+			key: keyNode,
+			value,
+			children: [keyNode, value],
+		}
+		keyNode.parent = pair
+		value.parent = pair
+		pair.parent = node
+		const fieldIndex = fieldOrder.indexOf(key)
+		const insertIndex = node.children.findIndex(child => {
+			const childIndex = fieldOrder.indexOf(child.key?.value ?? '')
+			return childIndex > fieldIndex
+		})
+		// Add default value of field that wasn't present before
+		if (insertIndex === -1) {
+			node.children.push(pair)
+		} else {
+			node.children.splice(insertIndex, 0, pair)
+		}
+	}
 }
